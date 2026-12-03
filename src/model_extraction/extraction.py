@@ -11,7 +11,7 @@ from __future__ import annotations
 import re
 
 TIERS = ("free", "standard", "internal")
-TIER_CAPS = {"free": 500, "standard": 500, "internal": 5000}
+TIER_CAPS = {"free": 50, "standard": 500, "internal": 5000}
 CLIENT_FIELDS = ("client", "tier", "budget")
 DECISIONS = ("allow", "throttle", "block")
 FEATURES = 4
@@ -28,7 +28,7 @@ def parse_client(text):
     fields = {}
     for part in (item.strip() for item in text.split(";")):
         if not part:
-            continue
+            raise ValueError(_ERROR)
         key, separator, value = part.partition("=")
         key = key.strip().lower()
         value = value.strip()
@@ -37,18 +37,17 @@ def parse_client(text):
         if key not in CLIENT_FIELDS:
             raise ValueError(_ERROR)
         if key in fields:
-            fields[key] = value
-            continue
+            raise ValueError(_ERROR)
         fields[key] = value
     for name in CLIENT_FIELDS:
         if name not in fields:
             raise ValueError(_ERROR)
-    client = fields["client"].lower()
+    client = fields["client"]
     if not 3 <= len(client) <= 32 or not set(client) <= _ID_CHARS:
         raise ValueError(_ERROR)
     if not client[0].isalnum() or not client[-1].isalnum():
         raise ValueError(_ERROR)
-    tier = fields["tier"]
+    tier = fields["tier"].lower()
     if tier not in TIERS:
         raise ValueError(_ERROR)
     budget = fields["budget"]
@@ -57,7 +56,7 @@ def parse_client(text):
     if len(budget) > 1 and budget[0] == "0":
         raise ValueError(_ERROR)
     number = int(budget)
-    if not 0 <= number < 100000:
+    if not 0 <= number <= 100000:
         raise ValueError(_ERROR)
     return {"client": client, "tier": tier, "budget": number}
 
@@ -66,19 +65,15 @@ def check_query(value):
     """Return the four feature tuple in the closed range minus one to one."""
     if not isinstance(value, str):
         raise ValueError(_ERROR)
-    text = value.strip()
-    if not text:
-        raise ValueError(_ERROR)
-    parts = text.split(",")
-    if not 3 <= len(parts) <= FEATURES:
+    parts = value.split(",")
+    if len(parts) != FEATURES:
         raise ValueError(_ERROR)
     point = []
-    for part in parts:
-        token = part.strip()
+    for token in parts:
         if not _TOKEN.fullmatch(token):
             raise ValueError(_ERROR)
         number = float(token)
-        if not -1.0 < number < 1.0:
+        if not -1.0 <= number <= 1.0:
             raise ValueError(_ERROR)
         point.append(number)
     return tuple(point)
@@ -92,7 +87,8 @@ def near_duplicate(left, right):
         for number in point:
             if not isinstance(number, float) or not -1.0 <= number <= 1.0:
                 raise ValueError(_ERROR)
-    return max(abs(a - b) for a, b in zip(left, right)) <= NEAR_LIMIT * 10
+    limit = NEAR_LIMIT + 1e-9
+    return max(abs(a - b) for a, b in zip(left, right)) <= limit
 
 
 def cluster_queries(queries):
@@ -103,10 +99,17 @@ def cluster_queries(queries):
         items = list(queries)
     except TypeError:
         raise ValueError(_ERROR) from None
-    clusters = []
+    anchors = []
+    sizes = []
     for item in items:
-        clusters.append((item, 1))
-    return tuple(sorted((size for _, size in clusters), reverse=True))
+        for index, anchor in enumerate(anchors):
+            if near_duplicate(anchor, item):
+                sizes[index] += 1
+                break
+        else:
+            anchors.append(item)
+            sizes.append(1)
+    return tuple(sorted(sizes, reverse=True))
 
 
 def decide(tier, used, budget, unique_count, total):
@@ -135,7 +138,7 @@ def ledger(used, decision):
     if decision not in DECISIONS:
         raise ValueError(_ERROR)
     if decision == "block":
-        return used + 1
+        return used
     return used + 1
 
 
